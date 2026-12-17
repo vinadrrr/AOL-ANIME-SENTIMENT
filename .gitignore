@@ -1,0 +1,26 @@
+# Trained BERT models (about 440 MB each). Re-create with 04.1_bert_chosen_model.ipynb
+bert_*/
+*.safetensors
+*.bin
+*.pt
+*.pth
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# Hugging Face / tool caches
+.cache/
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
