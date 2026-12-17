@@ -1,14 +1,38 @@
 # Anime Review Sentiment Analysis
 
-This project classifies MyAnimeList (MAL) user reviews as **Negative**, **Neutral** or **Positive**. It compares TF-IDF with linear classifiers against a fine-tuned BERT model. It then checks where the models fail and how well they work on anime they have never seen.
+This project classifies MyAnimeList (MAL) anime reviews as **Negative**, **Neutral** or **Positive**. It covers the whole pipeline: scraping the reviews, exploring the data, cleaning the text, training classic and transformer models, evaluating on a held-out test set, and analysing the errors.
 
-## Dataset
+The main finding is that Positive and Negative reviews are classified well (F1 around 0.72–0.89), but **Neutral reviews are the main source of errors** (test F1 around 0.30). Most of this README's results section explains why.
 
-- **Source:** user reviews scraped from MyAnimeList.
-- **Size:** 1,500 reviews, 100 each from 15 anime.
-- **Titles:** Sousou no Frieren, Sword Art Online, Boku no Hero Academia, Darling in the FranXX, Nanatsu no Taizai, Kimetsu no Yaiba, Horimiya, Kakegurui, Kanojo Okarishimasu, Oshi no Ko, Nisekoi, Yakusoku no Neverland 2nd Season, Masamune-kun no Revenge, One Punch Man 3 and Hyouka.
-- **Columns:** title, genre, rating (1-10), MAL tag (Recommended / Mixed Feelings / Not Recommended), review text, URL and sentiment label.
-- **Labels:** assigned manually. They follow the MAL tag closely, and 45 of 1,500 labels differ from it:
+## Project structure
+
+Run the notebooks in this order.
+
+| Notebook | What it does |
+|---|---|
+| `00_scraping.ipynb` | Scrapes 100 reviews for each of 15 anime from MAL (1,500 reviews) and saves `mal_reviews.csv`. |
+| `01_eda.ipynb` | Explores the data: class balance, words typical of each class, review length, explicit scores in the text, BERT token length. |
+| `02_preprocessing.ipynb` | Cleans the text, removes written scores, masks anime titles and character names, makes two text versions, and splits the data into train/val/test. |
+| `03_modeling.ipynb` | Trains and tunes TF-IDF + Logistic Regression and TF-IDF + Linear SVM. |
+| `04_bert.ipynb` | Fine-tunes `bert-base-uncased` and compares two ways of cutting long reviews and three learning rates. |
+| `05_chosen_model.ipynb` | Compares all models, picks BERT, and evaluates it on the test set. |
+| `06_error_analysis.ipynb` | Explains the validation-to-test drop and studies which reviews are misclassified and why. |
+| `07_unseen_anime.ipynb` | Tests whether the model works on anime it never saw in training, and whether masking titles/names helps. |
+
+Data files:
+
+| File | Contents |
+|---|---|
+| `mal_reviews_labeled.csv` | 1,500 reviews with `title`, `genre`, `rating` (1–10), `recommended` (MAL tag), `review`, `url` and `sentiment` (the label). |
+| `train.csv`, `val.csv`, `test.csv` | 1,200 / 150 / 150 reviews with `text_bert`, `text_tfidf` and `label` (0 = Negative, 1 = Neutral, 2 = Positive). |
+
+**Requirements:** Python 3, `pandas`, `numpy`, `scikit-learn`, `matplotlib`, `requests`, `beautifulsoup4`. `01_eda`, `04_bert` and `05_chosen_model` also need `torch` and `transformers`. A GPU is recommended for `04_bert`.
+
+## 1. Data collection (`00_scraping`)
+
+Reviews were scraped for 15 popular anime: Sousou no Frieren, Sword Art Online, Boku no Hero Academia, Darling in the FranXX, Nanatsu no Taizai, Kimetsu no Yaiba, Horimiya, Kakegurui, Kanojo Okarishimasu, Oshi no Ko, Nisekoi, Yakusoku no Neverland 2nd Season, Masamune-kun no Revenge, One Punch Man 3 and Hyouka. Each title has exactly 100 reviews.
+
+Every MAL review has a 1–10 rating and a tag chosen by the reviewer: *Recommended*, *Mixed Feelings* or *Not Recommended*. The sentiment labels follow this tag closely:
 
 | MAL tag | Negative | Neutral | Positive |
 |---|---|---|---|
@@ -16,168 +40,158 @@ This project classifies MyAnimeList (MAL) user reviews as **Negative**, **Neutra
 | Mixed Feelings | 10 | 233 | 9 |
 | Recommended | 3 | 13 | 685 |
 
-- **Class balance:** Positive 694 (46.3%), Negative 550 (36.7%), Neutral 256 (17.1%).
+The notebook that turns `mal_reviews.csv` into `mal_reviews_labeled.csv` is not in the project, so the exact labeling rule is undocumented. 45 reviews have a label that differs from their MAL tag.
 
-## Project files
+## 2. Exploratory data analysis (`01_eda`)
 
-| File | Contents |
-|---|---|
-| `00_scraping.ipynb` | Scrapes the reviews into `mal_reviews.csv` |
-| `mal_reviews_labeled.csv` | The scraped reviews with manual sentiment labels |
-| `01_eda.ipynb` | Exploratory data analysis |
-| `02_preprocessing.ipynb` | Cleaning, masking, and the train/val/test split |
-| `train.csv`, `val.csv`, `test.csv` | Preprocessed splits (1,200 / 150 / 150 reviews) |
-| `03_modeling.ipynb` | TF-IDF with Logistic Regression and Linear SVM |
-| `04_bert.ipynb` | BERT fine-tuning experiments |
-| `05_chosen_model.ipynb` | Model comparison and final test-set evaluation |
-| `06_error_analysis.ipynb` | Where and why the models make mistakes |
-| `07_unseen_anime.ipynb` | Performance on anime left out of training, and the effect of masking |
+- **Class imbalance:** Positive 694 (46.3%), Negative 550 (36.7%), Neutral 256 (17.1%).
+- **Title and sentiment are linked:** some titles are mostly negative (One Punch Man 3, Neverland S2), others mostly positive (Hyouka, Kimetsu no Yaiba). Neutral reviews cluster in Horimiya and Masamune-kun no Revenge. A model could learn title names instead of sentiment, so titles and names are masked later.
+- **Vocabulary:** Positive reviews use words like "amazing" and "enjoyed". Negative reviews use "worst", "boring" and "terrible". Neutral reviews have almost no words of their own. Their most distinctive terms are general ones such as "going", "main", "unfortunately" and "not bad".
+- **Length:** the median review has 389 words, and the longest has 5,775. Neutral reviews are the longest (median 442 words, vs 397 Positive and 342 Negative). 49.7% of reviews exceed BERT's 512-token limit.
+- **Score leakage:** 23–28% of reviews contain a score such as "8/10". Because labels follow the rating, these scores would give the answer away, so they are removed.
 
-## Workflow
+## 3. Preprocessing (`02_preprocessing`)
 
-### 1. Scraping (`00`)
-
-The notebook uses `requests` and `BeautifulSoup` to collect the first 100 reviews of each title. It waits 3 seconds between page requests. Review text is capped at 32,000 characters.
-
-### 2. Labeling
-
-Each review was labeled by hand as Negative, Neutral or Positive. The result is `mal_reviews_labeled.csv`.
-
-### 3. Exploratory data analysis (`01`)
-
-| Finding | Decision it led to |
-|---|---|
-| Classes are imbalanced, with Neutral at only 17% | Stratified split, balanced class weights, and macro F1 as the main metric |
-| Some titles are mostly negative (One Punch Man 3, Neverland S2) and others mostly positive (Hyouka, Kimetsu no Yaiba) | Mask anime titles and character names so models can't use them as shortcuts |
-| Words like "worst", "boring" and "terrible" mark Negative reviews; "not bad" and "unfortunately" mark Neutral ones | Keep negation words and use bigrams |
-| 23-28% of reviews contain a written score such as "8/10" | Remove written scores, since they give away the label |
-| The median review has 389 words, and 49.7% are longer than BERT's 512-token limit | Compare two ways of cutting long reviews for BERT |
-| Neutral reviews are the longest (median 442 words, against 397 for Positive and 342 for Negative) | Noted as a sign that Neutral reviews discuss both strengths and weaknesses |
-
-### 4. Preprocessing (`02`)
-
-1. **Basic cleaning:** decode HTML entities, standardize apostrophes, and remove URLs and emojis.
-2. **Score removal:** delete patterns such as `8/10`, `7.5 / 10` and `9 out of 10`.
-3. **Masking:** replace anime titles and their aliases with `[TITLE]`, and about 100 character names with `[NAME]`. Names that are also ordinary words (Ruby, Ray, Ban and others) are matched only when capitalized.
+1. **Basic cleaning:** decode HTML entities, standardize apostrophes, remove URLs and emojis.
+2. **Score removal:** remove patterns such as "8/10", "7.5 / 10" and "85 out of 100".
+3. **Masking:** replace anime titles with `[TITLE]` and character names with `[NAME]`. Names that are also ordinary English words (Ray, Ruby, Stark) are matched only when capitalized.
 4. **Two text versions:**
    - `text_bert` keeps case, punctuation and stopwords.
-   - `text_tfidf` is lowercased, with punctuation, numbers and stopwords removed. Negation words are kept, and "n't" is expanded to "not".
-5. **Split:** stratified 80/10/10 into train (1,200), validation (150) and test (150), with `random_state=42`.
+   - `text_tfidf` is lowercased, without punctuation, numbers and stopwords. Negation words (not, no, never…) are kept so phrases like "not bad" survive.
+5. **Split:** 80/10/10 into train/val/test, stratified by label (`random_state=42`).
 
-### 5. Classic models (`03`)
+## 4. Models
 
-- **Models:** TF-IDF (sublinear term frequency) combined with Logistic Regression or Linear SVM, both with balanced class weights.
-- **Tuning:** grid search over n-gram range, `min_df` and `C`, using stratified 5-fold cross-validation on the training set and scored on macro F1.
-- **Leakage control:** TF-IDF sits inside the pipeline, so it is fitted only on the training folds.
-- **Best Logistic Regression settings:** `C=0.01`, `min_df=3`, unigrams and bigrams.
+### Classic models (`03_modeling`)
 
-### 6. BERT (`04`)
+TF-IDF features with Logistic Regression and Linear SVM. Both use balanced class weights, because Neutral is the smallest class. Settings were chosen by grid search with stratified 5-fold cross-validation on macro F1. TF-IDF sits inside the pipeline so it is fitted only on training folds.
 
-- **Model:** `bert-base-uncased`, with `[TITLE]` and `[NAME]` added as special tokens.
-- **Training:** class-weighted cross-entropy loss, AdamW optimizer, linear warmup schedule, batch size 16, 4 epochs and seed 42. The best epoch is chosen by validation macro F1.
-- **Truncation strategies compared:**
-  - **Head-only:** keep the first 510 tokens.
-  - **Head+tail:** keep the first 128 and the last 382 tokens.
-- **Learning rates tried:** 2e-5, 3e-5 and 5e-5.
+Best settings:
+- **Logistic Regression:** C = 0.01, unigrams + bigrams, min_df = 3. CV macro F1 0.658.
+- **Linear SVM:** C = 1, unigrams, min_df = 3. CV macro F1 0.628.
 
-### 7. Final model (`05`)
+### BERT (`04_bert`)
 
-BERT with head+tail truncation and learning rate 3e-5 was chosen because it had the highest validation macro F1. It was then evaluated once on the test set.
+`bert-base-uncased` fine-tuned for 4 epochs, batch size 16, class-weighted loss, `[TITLE]` and `[NAME]` added as special tokens. Two ways of shortening reviews longer than 512 tokens were compared:
+- **Head-only:** keep the first 510 tokens.
+- **Head+tail:** keep the first 128 and last 382 tokens, because reviewers often give their verdict at the end.
 
-### 8. Error analysis (`06`)
+| Truncation | Learning rate | Best epoch | Val macro F1 | Val Neutral F1 |
+|---|---|---|---|---|
+| Head-only | 2e-5 | 3 | 0.710 | 0.48 |
+| Head+tail | 2e-5 | 3 | 0.742 | 0.52 |
+| Head+tail | 3e-5 | 2 | 0.746 | 0.53 |
+| Head+tail | 5e-5 | 3 | 0.718 | 0.48 |
 
-Logistic Regression is evaluated on both validation and test, and a bootstrap gives a confidence interval for the test score. Errors are then broken down by rating, review length, title and agreement with the MAL tag. Misclassified reviews with clear ratings are read one by one.
+Head+tail beats head-only, which supports keeping the end of the review.
 
-### 9. Unseen anime (`07`)
+## 5. Results
 
-Logistic Regression is evaluated on all 1,500 reviews in two ways:
+### Validation set (n = 150)
 
-- **Random split:** stratified 15-fold cross-validation.
-- **Unseen anime:** leave-one-title-out, where each fold holds out all 100 reviews of one anime.
+| Metric | Logistic Regression | Linear SVM | BERT (head+tail, 3e-5) |
+|---|---|---|---|
+| Accuracy | 0.78 | 0.78 | 0.79 |
+| Macro F1 | 0.72 | 0.67 | 0.75 |
+| Negative F1 | 0.81 | 0.84 | 0.81 |
+| **Neutral F1** | **0.50** | **0.30** | **0.53** |
+| Positive F1 | 0.85 | 0.86 | 0.89 |
 
-Each setup is run with masked and unmasked text.
+BERT was chosen as the final model (`05_chosen_model`) because it had the highest validation macro F1.
 
-## Results
+### Test set (n = 150)
 
-### Validation set (150 reviews)
+| Metric | Logistic Regression | BERT (head+tail, 3e-5) |
+|---|---|---|
+| Accuracy | 0.71 | 0.71 |
+| Macro F1 | 0.62 | 0.63 |
+| Negative F1 | 0.72 | 0.73 |
+| **Neutral F1** | **0.31** | **0.30** |
+| Positive F1 | 0.83 | 0.85 |
 
-| Model | Accuracy | Macro F1 | Negative F1 | Neutral F1 | Positive F1 |
-|---|---|---|---|---|---|
-| Logistic Regression | 0.78 | 0.72 | 0.81 | 0.50 | 0.85 |
-| Linear SVM | 0.78 | 0.67 | 0.84 | 0.30 | 0.86 |
-| BERT head+tail, lr 3e-5 | 0.79 | 0.75 | 0.81 | 0.53 | 0.89 |
+Both models drop by about 0.10 macro F1 from validation to test, and most of the drop is in Neutral. On the test set they are practically tied. A bootstrap over the test reviews gives a 95% interval of **0.55–0.70** for Logistic Regression's macro F1, so a 150-review set cannot tell the two models apart. The small validation advantage that led to choosing BERT is within this noise.
 
-BERT experiments on the validation set:
+## 6. Why the errors concentrate on the Neutral class
 
-| Truncation | Learning rate | Best epoch | Macro F1 | Accuracy | Neutral F1 |
-|---|---|---|---|---|---|
-| Head-only | 2e-5 | 3 | 0.710 | 0.75 | 0.48 |
-| Head+tail | 2e-5 | 3 | 0.742 | 0.79 | 0.52 |
-| Head+tail | 3e-5 | 2 | 0.746 | 0.79 | 0.53 |
-| Head+tail | 5e-5 | 3 | 0.718 | 0.77 | 0.48 |
+In every model and every setting, Neutral is the weakest class. Its F1 is 0.30–0.53, while Negative and Positive stay at 0.72–0.89. The error analysis (`06_error_analysis`) and the EDA point to the following causes.
 
-Head+tail beat head-only at the same learning rate (0.742 vs 0.710).
+### 6.1 Neutral sits between the other two classes
 
-### Test set (150 reviews)
+Neutral is not a separate kind of opinion. It is the middle of a scale, so it borders both other classes. Ratings show this:
 
-| Model | Accuracy | Macro F1 | Negative F1 | Neutral F1 | Positive F1 |
-|---|---|---|---|---|---|
-| BERT head+tail, lr 3e-5 | 0.71 | 0.63 | 0.73 | 0.30 | 0.85 |
-| Logistic Regression | 0.71 | 0.62 | 0.72 | 0.31 | 0.83 |
+| Rating | Negative | Neutral | Positive |
+|---|---|---|---|
+| 4 | 125 | 9 | 1 |
+| 5 | 26 | 100 | 3 |
+| 6 | 12 | 108 | 5 |
+| 7 | 3 | 24 | 112 |
 
-The 95% bootstrap interval for Logistic Regression's test macro F1 is **0.55-0.70**.
+Neutral is mainly ratings 5–6, while 4 is almost all Negative and 7 almost all Positive. A review rated 4 and one rated 5 can read nearly the same but fall into different classes. On the test set the error rate is **52% for ratings 4–7**, against 23% for ratings 1–3 and 12% for ratings 8–10.
 
-### Error analysis (Logistic Regression, test set)
+The confusion matrix for Logistic Regression on the test set shows errors in both directions:
 
-| Breakdown | Error rate |
-|---|---|
-| Rating 1-3 | 23% |
-| Rating 4-7 | 52% |
-| Rating 8-10 | 12% |
-| Shortest quarter of reviews | 24% |
-| Longest quarter of reviews | 37% |
-| Masamune-kun no Revenge / Nisekoi / Horimiya | 54% / 53% / 43% |
+| True \ Predicted | Negative | Neutral | Positive |
+|---|---|---|---|
+| Negative | 38 | 10 | 7 |
+| **Neutral** | **10** | **8** | **7** |
+| Positive | 2 | 8 | 60 |
 
-Only 8 of the model's 26 Neutral predictions were correct.
+Only 8 of the 25 Neutral reviews are found. The other 17 split almost evenly into Negative (10) and Positive (7). Negative and Positive are rarely confused with each other (9 of 125). Most errors cross into or out of Neutral.
 
-### Unseen anime (Logistic Regression, all 1,500 reviews)
+### 6.2 Neutral reviews contain both positive and negative words
+
+A "Mixed Feelings" review praises some parts and criticizes others. A bag-of-words model adds up these signals, and they cancel out or tip one way depending on which part is longer. The EDA shows Neutral has almost no words of its own. "bad" appears in 48.4% of Neutral reviews, even more often than in Negative ones (44.0%). "great" and "love" appear in Neutral reviews nearly as often as in Positive ones. The few distinctive Neutral words ("unfortunately", "not bad", "trying") are weak and also common in other classes.
+
+### 6.3 Neutral reviews are the longest
+
+Neutral reviews have the highest median length (442 words), because reviewers explain both strengths and weaknesses. Longer reviews are harder in general: the error rate rises from 24% for the shortest quarter of test reviews to 37% for the longest quarter. For BERT, long reviews are also cut to 512 tokens. For a mixed review, the removed middle part may hold half of the argument.
+
+### 6.4 Neutral is the smallest class
+
+The training set has only 205 Neutral reviews, against 440 Negative and 555 Positive. Balanced class weights make up for this by giving Neutral errors more weight. The side effect is that the model predicts Neutral too often. Only 8 of the 26 Neutral predictions on the test set are correct, and the rest are 10 Negative and 8 Positive reviews. The model both misses real Neutral reviews and pulls borderline Negative and Positive reviews into Neutral.
+
+### 6.5 Neutral labels are the noisiest
+
+**42 of the 45 reviews whose label differs from the MAL tag involve the Neutral class**: 23 are Neutral without a "Mixed Feelings" tag, and 19 have "Mixed Feelings" but a different label. When the labeling rule is unclear, the middle class absorbs most of the inconsistency. The error analysis also finds Neutral-labeled reviews rated 5–6 whose text is plainly negative ("a complete waste of time", "fatal flaws that altogether ruin my enjoyment"). A label from the rating does not always match the tone of the text, and this happens most at the middle of the scale.
+
+### 6.6 Small test sample
+
+The test set has only 25 Neutral reviews, so one or two more mistakes change Neutral F1 by several points. This explains part of the drop from validation (Neutral F1 0.50–0.53) to test (0.30–0.31).
+
+### Other errors
+
+Negative and Positive errors are rarer and have different causes:
+- **Sarcasm:** a review rated 1 ending with "truly the BEST MC EVER" is predicted Positive.
+- **Reviews of something else:** a review rated 9 ends by calling the manga "a massive disappointment".
+- **Wrong labels:** a Hyouka review rated 10/10 that calls it "one of the best Anime of all time" is labeled Negative.
+
+The romance/comedy titles have the highest error rates (Masamune-kun no Revenge 54%, Nisekoi 53%, Horimiya 43%). They also have many Neutral reviews (30, 21 and 34 out of 100), which links back to the Neutral problem.
+
+## 7. Generalization to unseen anime (`07_unseen_anime`)
+
+The original split is random, so every test review comes from an anime that also appears in training. `07` compares a random 15-fold split with leaving out one whole anime at a time, using Logistic Regression on all 1,500 reviews, with and without title/name masking.
 
 | Text | Random split macro F1 | Unseen anime macro F1 | Drop |
 |---|---|---|---|
 | Masked | 0.651 | 0.630 | 0.021 |
 | Unmasked | 0.644 | 0.600 | 0.044 |
 
-## Conclusions
+- The model still works on new anime, losing only about 0.02 macro F1.
+- Masking titles and names helps on new anime: +0.030 macro F1, and half the drop. Without masking, the model can learn that a title like "hyouka" means Positive, which fails on a different anime.
+- Neutral F1 stays at 0.31–0.37 in every setting. Neutral is hard whether or not the anime is familiar, which supports the explanation above: the difficulty is in the reviews themselves, not in missing knowledge about the title.
 
-1. **BERT and Logistic Regression perform about the same.** BERT led on validation (0.75 vs 0.72), but on the test set the two are tied (0.63 vs 0.62). Both differences are well inside the 0.55-0.70 confidence interval, so a 150-review split can't tell the models apart. Logistic Regression is much cheaper to train and run, which makes it a reasonable alternative.
-2. **The validation-to-test drop comes from the data split, not from BERT.** Both models lose about 0.10 macro F1 on test. The test split is harder, especially for Neutral.
-3. **Neutral is the main weakness.** Its F1 stays between 0.30 and 0.53 in every experiment, while Negative and Positive reach 0.72-0.89. Neutral reviews mix praise and criticism, and most errors fall on ratings 4-7, where the class borders are.
-4. **Keeping the end of long reviews helps BERT.** Head+tail truncation beat head-only, which fits the observation that reviewers often state their verdict at the end.
-5. **The model works on new anime.** Leaving an anime out of training costs only about 0.02 macro F1 with masking.
-6. **Masking titles and names was a good decision.** It makes little difference on the random split (+0.007) but adds 0.030 on unseen anime and halves the drop.
-7. **Some errors come from the labels or the text, not the model.** Examples include a 10/10 review labeled Negative, reviews rated 5-6 whose text is clearly negative, and sarcasm such as "truly the BEST MC EVER" in a review rated 1.
+## 8. Conclusion
 
-## Limitations
+- The project builds a full sentiment pipeline for MAL reviews. Its preprocessing choices are backed by evidence: removing written scores prevents leakage, masking titles and names helps on unseen anime, and head+tail truncation beats head-only for BERT.
+- **Positive and Negative reviews are classified well. Neutral is the weak point** (test F1 about 0.30). Neutral is the middle of a rating scale, its reviews mix praise and criticism, they are the longest, the class is the smallest, and its labels are the least consistent. None of the models can fix this alone, because part of the problem is in how the class is defined and labeled.
+- BERT and Logistic Regression perform about the same on the test set (macro F1 0.63 vs 0.62), and the difference is well inside the uncertainty of a 150-review test set. Logistic Regression is much cheaper to train and easier to explain, so it is a reasonable alternative final model.
+- The model generalizes to anime it has not seen with a small loss (about 0.02 macro F1).
 
-- The validation and test sets have only 150 reviews each, with 25-26 Neutral reviews, so scores vary a lot between splits.
-- BERT was trained with one seed, and its epoch and settings were chosen on the validation set.
-- Labels were made by one person, with no agreement check.
-- The data covers 15 popular titles, mostly shounen and romance, so results may not hold for other genres.
-- The Logistic Regression settings used in `06` and `07` were tuned on the random split.
+## 9. Limitations and future work
 
-## Future work
-
-- Review the 45 labels that differ from the MAL tag, and measure agreement on a sample labeled by a second person (Cohen's kappa).
-- Train BERT with several seeds and report the mean and standard deviation.
-- Use cross-validation or a larger test set instead of a single 150-review split.
-- Improve Neutral by tuning the decision threshold, or treat the task as ordered by predicting the rating.
-- Try models that handle long text (chunking, Longformer) or stronger pretrained models (RoBERTa, DeBERTa).
-- Collect more reviews and more titles across more genres.
-
-## How to run
-
-1. Install the requirements: `pip install pandas numpy scikit-learn matplotlib requests beautifulsoup4 torch transformers`
-2. Run the notebooks in order from `00` to `07`.
-   - Skip `00` if you want to use the existing `mal_reviews_labeled.csv`. Scraping produces unlabeled data, and the labels must be added by hand.
-   - `06` and `07` need only scikit-learn and run in under a minute.
-3. The trained BERT model folders (such as `bert_head_tail_3e-05`, about 400 MB each) are not included. `05` needs this folder, so either get it from the original author or retrain it with `04`. Training needs a GPU, and on a 4 GB GPU you will likely need a smaller batch size.
+- **Document the labels.** Add the missing labeling step and review the 45 reviews whose label differs from the MAL tag, especially the Neutral ones.
+- **Rethink Neutral.** Options include predicting the 1–10 rating and mapping it to three classes, labeling from the text instead of the rating, or tuning the decision threshold for Neutral instead of using balanced class weights.
+- **More data.** 256 Neutral reviews is very few. More reviews or more titles, especially outside shounen and romance, would help.
+- **More reliable evaluation.** Use cross-validation or a larger test set, report confidence intervals, and run BERT with several random seeds.
+- **Long reviews.** Try splitting reviews into chunks and averaging the predictions, or a long-text model such as Longformer.
+- **Missing files.** The saved BERT model (`bert_head_tail_3e-05`) is not in the project, so `05_chosen_model` cannot be re-run without retraining BERT in `04_bert`.
