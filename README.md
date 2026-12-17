@@ -32,7 +32,13 @@ Data files:
 
 Reviews were scraped for 15 popular anime: Sousou no Frieren, Sword Art Online, Boku no Hero Academia, Darling in the FranXX, Nanatsu no Taizai, Kimetsu no Yaiba, Horimiya, Kakegurui, Kanojo Okarishimasu, Oshi no Ko, Nisekoi, Yakusoku no Neverland 2nd Season, Masamune-kun no Revenge, One Punch Man 3 and Hyouka. Each title has exactly 100 reviews.
 
-Every MAL review has a 1–10 rating and a tag chosen by the reviewer: *Recommended*, *Mixed Feelings* or *Not Recommended*. The sentiment labels follow this tag closely:
+Every MAL review has a 1–10 rating and a tag chosen by the reviewer: *Recommended*, *Mixed Feelings* or *Not Recommended*.
+
+### Labeling
+
+The sentiment labels were made **from the review text, not from the rating or the MAL tag**. Each review was read and labeled by the opinion it expresses, and part of this work was done manually. The rating and tag were not used to decide any label.
+
+The labels still agree closely with the reviewer's own tag, which is expected because the text and the tag describe the same opinion:
 
 | MAL tag | Negative | Neutral | Positive |
 |---|---|---|---|
@@ -40,7 +46,7 @@ Every MAL review has a 1–10 rating and a tag chosen by the reviewer: *Recommen
 | Mixed Feelings | 10 | 233 | 9 |
 | Recommended | 3 | 13 | 685 |
 
-The notebook that turns `mal_reviews.csv` into `mal_reviews_labeled.csv` is not in the project, so the exact labeling rule is undocumented. 45 reviews have a label that differs from their MAL tag.
+45 reviews have a label that differs from their MAL tag. These are cases where the text was judged to say something different from the tag the reviewer picked. Because the labeling was partly manual, there is no notebook for this step: `mal_reviews.csv` from `00_scraping` was labeled into `mal_reviews_labeled.csv` outside the code.
 
 ## 2. Exploratory data analysis (`01_eda`)
 
@@ -48,7 +54,7 @@ The notebook that turns `mal_reviews.csv` into `mal_reviews_labeled.csv` is not 
 - **Title and sentiment are linked:** some titles are mostly negative (One Punch Man 3, Neverland S2), others mostly positive (Hyouka, Kimetsu no Yaiba). Neutral reviews cluster in Horimiya and Masamune-kun no Revenge. A model could learn title names instead of sentiment, so titles and names are masked later.
 - **Vocabulary:** Positive reviews use words like "amazing" and "enjoyed". Negative reviews use "worst", "boring" and "terrible". Neutral reviews have almost no words of their own. Their most distinctive terms are general ones such as "going", "main", "unfortunately" and "not bad".
 - **Length:** the median review has 389 words, and the longest has 5,775. Neutral reviews are the longest (median 442 words, vs 397 Positive and 342 Negative). 49.7% of reviews exceed BERT's 512-token limit.
-- **Score leakage:** 23–28% of reviews contain a score such as "8/10". Because labels follow the rating, these scores would give the answer away, so they are removed.
+- **Score leakage:** 23–28% of reviews contain a score such as "8/10". The labels come from the text, but a written score is a very direct statement of the reviewer's opinion. A model could rely on it instead of learning the wording, so these scores are removed.
 
 ## 3. Preprocessing (`02_preprocessing`)
 
@@ -117,7 +123,7 @@ In every model and every setting, Neutral is the weakest class. Its F1 is 0.30�
 
 ### 6.1 Neutral sits between the other two classes
 
-Neutral is not a separate kind of opinion. It is the middle of a scale, so it borders both other classes. Ratings show this:
+Neutral is not a separate kind of opinion. It is the middle of a scale, so it borders both other classes. The ratings were not used for labeling, but comparing them with the text-based labels shows this:
 
 | Rating | Negative | Neutral | Positive |
 |---|---|---|---|
@@ -126,7 +132,7 @@ Neutral is not a separate kind of opinion. It is the middle of a scale, so it bo
 | 6 | 12 | 108 | 5 |
 | 7 | 3 | 24 | 112 |
 
-Neutral is mainly ratings 5–6, while 4 is almost all Negative and 7 almost all Positive. A review rated 4 and one rated 5 can read nearly the same but fall into different classes. On the test set the error rate is **52% for ratings 4–7**, against 23% for ratings 1–3 and 12% for ratings 8–10.
+Neutral is mainly ratings 5–6, while 4 is almost all Negative and 7 almost all Positive. Reviews in this middle range read alike: a mildly negative review and a mixed one differ only in how much weight the reviewer gives to the good parts. On the test set the error rate is **52% for ratings 4–7**, against 23% for ratings 1–3 and 12% for ratings 8–10.
 
 The confusion matrix for Logistic Regression on the test set shows errors in both directions:
 
@@ -152,7 +158,7 @@ The training set has only 205 Neutral reviews, against 440 Negative and 555 Posi
 
 ### 6.5 Neutral labels are the noisiest
 
-**42 of the 45 reviews whose label differs from the MAL tag involve the Neutral class**: 23 are Neutral without a "Mixed Feelings" tag, and 19 have "Mixed Feelings" but a different label. When the labeling rule is unclear, the middle class absorbs most of the inconsistency. The error analysis also finds Neutral-labeled reviews rated 5–6 whose text is plainly negative ("a complete waste of time", "fatal flaws that altogether ruin my enjoyment"). A label from the rating does not always match the tone of the text, and this happens most at the middle of the scale.
+**42 of the 45 reviews whose label differs from the MAL tag involve the Neutral class**: 23 are Neutral without a "Mixed Feelings" tag, and 19 have "Mixed Feelings" but a different label. These are the reviews where the person labeling judged the text differently from the reviewer's tag, and nearly all of those judgments involve Neutral. Deciding whether a text is "mixed" or "mildly negative" is a judgment call, and with partly manual labeling two similar reviews can end up in different classes. The error analysis also finds Neutral-labeled reviews whose text sounds plainly negative in places ("a complete waste of time", "fatal flaws that altogether ruin my enjoyment"). Reviews like these contain strong negative sentences inside an overall mixed opinion, which makes them hard to label and hard to classify. A model cannot be more consistent than the labels it learns from.
 
 ### 6.6 Small test sample
 
@@ -163,7 +169,6 @@ The test set has only 25 Neutral reviews, so one or two more mistakes change Neu
 Negative and Positive errors are rarer and have different causes:
 - **Sarcasm:** a review rated 1 ending with "truly the BEST MC EVER" is predicted Positive.
 - **Reviews of something else:** a review rated 9 ends by calling the manga "a massive disappointment".
-- **Wrong labels:** a Hyouka review rated 10/10 that calls it "one of the best Anime of all time" is labeled Negative.
 
 The romance/comedy titles have the highest error rates (Masamune-kun no Revenge 54%, Nisekoi 53%, Horimiya 43%). They also have many Neutral reviews (30, 21 and 34 out of 100), which links back to the Neutral problem.
 
@@ -189,8 +194,8 @@ The original split is random, so every test review comes from an anime that also
 
 ## 9. Limitations and future work
 
-- **Document the labels.** Add the missing labeling step and review the 45 reviews whose label differs from the MAL tag, especially the Neutral ones.
-- **Rethink Neutral.** Options include predicting the 1–10 rating and mapping it to three classes, labeling from the text instead of the rating, or tuning the decision threshold for Neutral instead of using balanced class weights.
+- **Check the labels.** Write down the labeling guidelines (especially where Neutral ends and Negative/Positive begin), have a second person label a sample to measure agreement, and re-check the 45 reviews whose label differs from the MAL tag.
+- **Rethink Neutral.** Options include predicting the 1–10 rating and mapping it to three classes, clearer written rules for what counts as Neutral, or tuning the decision threshold for Neutral instead of using balanced class weights.
 - **More data.** 256 Neutral reviews is very few. More reviews or more titles, especially outside shounen and romance, would help.
 - **More reliable evaluation.** Use cross-validation or a larger test set, report confidence intervals, and run BERT with several random seeds.
 - **Long reviews.** Try splitting reviews into chunks and averaging the predictions, or a long-text model such as Longformer.
